@@ -202,6 +202,21 @@
   .thumb-url-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
   .thumb-url-row img { width: 34px; height: 46px; object-fit: cover; border-radius: 6px; flex-shrink: 0; }
   .thumb-url-row input { font-size: 10.5px; padding: 7px 9px; }
+
+  .pull-indicator {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 40;
+    display: flex; align-items: center; justify-content: center;
+    height: 0; overflow: hidden;
+    transition: height .15s ease-out;
+    background: var(--bg);
+  }
+  .pull-indicator.releasing { transition: height .25s ease-out; }
+  .pull-spinner {
+    width: 22px; height: 22px; border: 2.5px solid var(--line);
+    border-top-color: var(--brand); border-radius: 50%;
+    transition: transform .1s linear;
+  }
+  .pull-spinner.spin { animation: r 0.6s linear infinite; }
 </style>
 </head>
 <body>
@@ -213,6 +228,7 @@
   </div>
   <div class="status-dot" title="接続中"></div>
 </header>
+<div id="pullIndicator" class="pull-indicator"><div class="pull-spinner"></div></div>
 
 <main>
   <section id="tab-dashboard">
@@ -857,6 +873,53 @@ https://af.example.com/yyyy, じゃらん 温泉特集"></textarea>
       toast("設定を保存しました");
     } catch(e){ toast("エラー: "+e.message); }
   });
+
+  // ==== Pull to Refresh ====
+  (function () {
+    const indicator = document.getElementById("pullIndicator");
+    const spinner = indicator.querySelector(".pull-spinner");
+    const THRESHOLD = 70; // これ以上引っ張ったら離した時にリロード
+    const MAX_PULL = 110;
+    let startY = 0;
+    let pulling = false;
+    let currentPull = 0;
+
+    document.addEventListener("touchstart", (e) => {
+      // ページの一番上にいる時だけ有効にする
+      if (window.scrollY <= 0) {
+        startY = e.touches[0].clientY;
+        pulling = true;
+      } else {
+        pulling = false;
+      }
+    }, { passive: true });
+
+    document.addEventListener("touchmove", (e) => {
+      if (!pulling) return;
+      const diff = e.touches[0].clientY - startY;
+      if (diff <= 0) { currentPull = 0; indicator.style.height = "0px"; return; }
+      currentPull = Math.min(diff * 0.5, MAX_PULL);
+      indicator.classList.remove("releasing");
+      indicator.style.height = currentPull + "px";
+      spinner.style.transform = `rotate(${currentPull * 3}deg)`;
+      spinner.classList.toggle("spin", currentPull >= THRESHOLD);
+    }, { passive: true });
+
+    document.addEventListener("touchend", () => {
+      if (!pulling) return;
+      pulling = false;
+      indicator.classList.add("releasing");
+      if (currentPull >= THRESHOLD) {
+        spinner.classList.add("spin");
+        indicator.style.height = "50px";
+        setTimeout(() => window.location.reload(), 150);
+      } else {
+        indicator.style.height = "0px";
+        spinner.classList.remove("spin");
+      }
+      currentPull = 0;
+    });
+  })();
 
   loadCategories();
   loadDashboard();
