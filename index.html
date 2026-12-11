@@ -534,17 +534,27 @@ https://af.example.com/yyyy, じゃらん 温泉特集"></textarea>
   }
 
   async function loadDashboard() {
-    const { data: posts } = await sb.from("pinterest_posts").select("*, pinterest_images(public_url), pinterest_analytics(impressions, saves, outbound_clicks, fetched_at)").order("created_at",{ascending:false});
+    const { data: posts } = await sb.from("pinterest_posts").select("*, pinterest_images(public_url), pinterest_analytics(impressions, saves, outbound_clicks, fetched_at)").order("created_at",{ascending:false}).limit(5);
     const all = posts||[];
-    const today = new Date().toISOString().slice(0,10);
-    const count = (f) => all.filter(f).length;
+    // 件数はサーバー側で数える（1000件の取得上限の影響を受けない）
+    const cnt = async (fn) => { const { count } = await fn(sb.from("pinterest_posts").select("id",{count:"exact",head:true})); return count ?? 0; };
+    const startOfToday = new Date(); startOfToday.setHours(0,0,0,0);
+    const [nPub, nSched, nErr, nDraft, nToday, nAll, nWait] = await Promise.all([
+      cnt(q=>q.eq("status","published")),
+      cnt(q=>q.in("status",["scheduled","ready"])),
+      cnt(q=>q.eq("status","error")),
+      cnt(q=>q.eq("status","draft")),
+      cnt(q=>q.gte("created_at", startOfToday.toISOString())),
+      cnt(q=>q),
+      sb.from("pinterest_queue").select("id",{count:"exact",head:true}).eq("status","waiting").then(r=>r.count??0),
+    ]);
     const stats = [
-      ["投稿済み", count(p=>p.status==="published"), "accent-ok"],
-      ["投稿予定", count(p=>p.status==="scheduled"||p.status==="ready"), "accent-brand"],
-      ["エラー", count(p=>p.status==="error"), "accent-err"],
-      ["下書き", count(p=>p.status==="draft"), ""],
-      ["今日の作成", count(p=>(p.created_at||"").slice(0,10)===today), ""],
-      ["合計", all.length, ""],
+      ["投稿済み", nPub, "accent-ok"],
+      ["投稿待ち", nWait, "accent-brand"],
+      ["エラー", nErr, "accent-err"],
+      ["投稿予定", nSched, ""],
+      ["今日の投稿", nToday, ""],
+      ["合計", nAll, ""],
     ];
     document.getElementById("stats").innerHTML = stats.map(([l,n,cls])=>`<div class="stat ${cls}"><div class="num">${n}</div><div class="lbl">${l}</div></div>`).join("");
     document.getElementById("recent").innerHTML = all.slice(0,5).map(p=>postCard(p,false)).join("") || `<div class="empty">${EMPTY_ICON}<div>まだ投稿がありません</div></div>`;
@@ -699,9 +709,22 @@ https://af.example.com/yyyy, じゃらん 温泉特集"></textarea>
       `<option value="">AIに任せる</option>` +
       (qcat||[]).map(c=>`<option value="${c.id}">${c.name}</option>`).join("");
 
-    const { data } = await sb.from("pinterest_queue").select("*").order("status",{ascending:true}).order("sort_order",{ascending:true}).order("created_at",{ascending:true});
+    // 取得件数の上限（1000件）で待機中が切り捨てられないよう、未完了と完了を分けて取得する
+    const [{ data: active }, { data: done }] = await Promise.all([
+      sb.from("pinterest_queue").select("*").in("status",["processing","waiting","error"])
+        .order("sort_order",{ascending:true}).order("created_at",{ascending:true}),
+      sb.from("pinterest_queue").select("*").eq("status","done")
+        .order("processing_started_at",{ascending:false,nullsFirst:false}).limit(20),
+    ]);
+    const rank = { processing:0, waiting:1, error:2 };
+    const act = (active||[]).sort((a,b)=>(rank[a.status]??9)-(rank[b.status]??9));
+    const waitingN = act.filter(q=>q.status==="waiting").length;
     const el = document.getElementById("queueList");
-    el.innerHTML = (data&&data.length) ? data.map(queueCard).join("") : `<div class="empty">${EMPTY_ICON}<div>キューは空です。上のフォームからネタを追加してください。</div></div>`;
+    const head = `<div class="hint" style="margin:4px 0 10px">投稿待ち <b>${waitingN}</b> 件${act.length>waitingN?`（処理中・エラー ${act.length-waitingN} 件）`:""}</div>`;
+    const doneHtml = (done&&done.length) ? `<div class="hint" style="margin:16px 0 6px">最近完了した20件</div>` + done.map(queueCard).join("") : "";
+    el.innerHTML = act.length
+      ? head + act.map(queueCard).join("") + doneHtml
+      : head + `<div class="empty">${EMPTY_ICON}<div>投稿待ちはありません。待ちが0件のときは、これまでの写真から自動でコラージュを作って投稿します。</div></div>` + doneHtml;
   }
 
   window.deleteQueueItem = async (id) => {
